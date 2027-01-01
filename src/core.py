@@ -24,11 +24,18 @@ from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle, Ellipse
 from matplotlib.text import Text, Annotation
-from matplotlib.transforms import ScaledTranslation
+from matplotlib.transforms import ScaledTranslation, Bbox
 
 plt.rcParams.update({"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42,
                     "font.family": "sans-serif", "font.sans-serif": ["Arial", "Microsoft YaHei", "DejaVu Sans"]})
-VERSION = "1.0.0"
+VERSION = "1.1.0"
+BUILD = "20261008-legend-sync"
+MIXED = object()
+MIXED_LABEL = "— 多种值 —"
+STYLE_KEYS = {"font_size", "font_family", "font_weight", "font_style", "color", "rotation",
+              "ha", "va", "facecolor", "edgecolor", "linewidth", "hatch", "linestyle",
+              "marker", "markersize", "markerfacecolor", "markeredgecolor", "size",
+              "cmap", "vmin", "vmax", "interpolation", "hatch_color"}
 
 
 def identity(artist):
@@ -125,6 +132,126 @@ def artist_bounds(artist, fig):
 def math_sqrt_max(values): return float(np.sqrt(max(values))) if len(values) else 3.0
 
 
+def visible_bounds(artist, fig):
+    """Bounds of the visible portion; truncated bars do not select empty space."""
+    if not artist.get_visible(): return None
+    box = artist_bounds(artist, fig)
+    if not np.isfinite(box.extents).all(): return None
+    if artist.get_clip_on():
+        clip = artist.get_clip_box()
+        if clip is not None:
+            box = Bbox.intersection(box, clip)
+            if box is None: return None
+        path, transform = artist.get_transformed_clip_path_and_affine()
+        if path is not None:
+            box = Bbox.intersection(box, path.get_extents(transform))
+            if box is None: return None
+    return Bbox.intersection(box, fig.bbox)
+
+
+def selectable(node):
+    artist = node.artist
+    if artist is None or not artist.get_visible() or isinstance(artist, (Figure, Axes, Axis)):
+        return False
+    if node.title.startswith(("刻度线", "对侧刻度", "网格线", "边框", "画布背景", "绘图区背景")):
+        return False
+    if isinstance(artist, Text) and not artist.get_text(): return False
+    return True
+
+
+def selection_roots(fig, keys):
+    """Move a selected parent once; its selected children follow automatically."""
+    nodes = {n.key: n for n in catalog(fig)}
+    selected = set(keys)
+    result = []
+    for key in dict.fromkeys(keys):
+        if key not in nodes: continue
+        parent = nodes[key].parent
+        while parent and parent not in selected: parent = nodes[parent].parent
+        if not parent: result.append(key)
+    return result
+
+
+def marquee_keys(fig, bounds):
+    """Select fully enclosed visible objects, excluding axes/background furniture."""
+    box = Bbox.from_extents(*bounds)
+    keys = []
+    for node in catalog(fig):
+        if not selectable(node): continue
+        try:
+            item = visible_bounds(node.artist, fig)
+            if item is None or (item.width == 0 and item.height == 0): continue
+            if (box.x0 - 1 <= item.x0 and item.x1 <= box.x1 + 1 and
+                    box.y0 - 1 <= item.y0 and item.y1 <= box.y1 + 1):
+                keys.append(node.key)
+        except (AttributeError, ValueError, TypeError): continue
+    return selection_roots(fig, keys)
+
+
+def move_selection(fig, keys, dx_px, dy_px):
+    nodes = {n.key: n.artist for n in catalog(fig)}
+    for key in selection_roots(fig, keys):
+        move_artist(nodes[key], fig, dx_px, dy_px)
+
+
+def style_targets(artist):
+    if isinstance(artist, Legend):
+        return [artist.get_title(), *artist.get_texts(),
+                *(a for a in artist.legend_handles if a is not None)]
+    return [artist]
+
+
+def equal_value(left, right):
+    try: return bool(np.array_equal(left, right))
+    except (TypeError, ValueError): return False
+
+
+def batch_specs(artists, fig):
+    shared = properties(artists[0], fig)
+    others = [dict((p[0], p) for p in properties(a, fig)) for a in artists[1:]]
+    shared = [p for p in shared if all(p[0] in other for other in others) and p[0] not in STYLE_KEYS]
+    specs = {}
+    for key, label, kind, value in shared:
+        values = [value, *(other[key][3] for other in others)]
+        specs[key] = (key, label, kind, value if all(equal_value(value, v) for v in values) else MIXED)
+    groups = {}
+    seen = set()
+    for artist in artists:
+        for target in style_targets(artist):
+            if id(target) in seen: continue
+            seen.add(id(target))
+            for key, label, kind, value in properties(target, fig):
+                if key in STYLE_KEYS: groups.setdefault(key, []).append((label, kind, value))
+    for key, entries in groups.items():
+        label, kind, value = entries[0]
+        label = {"font_family":"字体（文字）", "font_size":"字号 pt（文字）",
+                 "color":"文字 / 线条颜色", "facecolor":"填充色（形状 / 散点）",
+                 "edgecolor":"边缘色（形状 / 散点）"}.get(key,label)
+        mixed = not all(equal_value(value, entry[2]) for entry in entries)
+        specs[key] = (key, label, kind, MIXED if mixed else value)
+    order = ["visible", "font_family", "font_size", "font_weight", "font_style", "color",
+             "facecolor", "edgecolor", "linewidth", "hatch", "linestyle", "marker",
+             "markersize", "size", "alpha", "zorder"]
+    rank = {key: i for i, key in enumerate(order)}
+    return sorted(specs.values(), key=lambda p: rank.get(p[0], len(order)))
+
+
+def apply_batch(artists, fig, values):
+    direct = {k: v for k, v in values.items() if k not in STYLE_KEYS}
+    for i, artist in enumerate(artists):
+        supported = {p[0] for p in properties(artist, fig)}
+        applicable = {k: v for k, v in direct.items() if k in supported}
+        if applicable: artists[i] = apply_properties(artist, fig, applicable)
+    seen = set()
+    for artist in artists:
+        for target in style_targets(artist):
+            if id(target) in seen: continue
+            seen.add(id(target))
+            supported = {p[0] for p in properties(target, fig)}
+            applicable = {k: v for k, v in values.items() if k in STYLE_KEYS and k in supported}
+            if applicable: apply_properties(target, fig, applicable)
+
+
 def position_mm(artist, fig):
     if isinstance(artist, Text):
         point = artist.get_transform().transform(artist.get_position())
@@ -203,13 +330,14 @@ def properties(artist, fig):
         field("markersize", "标记大小 pt", "float", artist.get_markersize())
         field("markerfacecolor", "标记填充色", "color", plain_color(artist.get_markerfacecolor()))
         field("markeredgecolor", "标记边缘色", "color", plain_color(artist.get_markeredgecolor()))
-        field("label", "系列名称", "str", artist.get_label())
     elif isinstance(artist, Patch):
         for key, label, value in [("facecolor", "填充色", plain_color(artist.get_facecolor())),
                                   ("edgecolor", "边框色", plain_color(artist.get_edgecolor())),
                                   ("linewidth", "边框线宽 pt", artist.get_linewidth()),
                                   ("hatch", "纹理 / \\ xx ..", artist.get_hatch() or "")]:
             field(key, label, "float" if key == "linewidth" else "str" if key == "hatch" else "color", value)
+        from legends import hatch_color
+        field("hatch_color", "纹理颜色", "color", plain_color(hatch_color(artist)))
         if isinstance(artist, Rectangle):
             for key, label, value in [("x", "X（对象坐标）", artist.get_x()), ("y", "Y（对象坐标）", artist.get_y()),
                                       ("width", "宽度（对象坐标）", artist.get_width()), ("height", "高度（对象坐标）", artist.get_height()),
@@ -228,6 +356,12 @@ def properties(artist, fig):
         if isinstance(artist, PathCollection):
             sizes = artist.get_sizes()
             field("size", "散点面积 pt²", "float", sizes[0] if len(sizes) else 25)
+            from legends import hatch_color
+            field("hatch", "纹理 / \\ xx ..", "str", artist.get_hatch() or "")
+            field("hatch_color", "纹理颜色", "color", plain_color(hatch_color(artist)))
+    if isinstance(artist, (Line2D, Patch, PathCollection)) and artist is not fig.patch and not any(artist is ax.patch for ax in fig.axes):
+        from legends import series_label
+        field("label", "系列名称", "str", series_label(fig, artist))
     if isinstance(artist, AxesImage) or (isinstance(artist, Collection) and artist.get_array() is not None):
         field("cmap", "颜色映射", "str", artist.get_cmap().name)
         field("vmin", "颜色下限", "float", artist.get_clim()[0])
@@ -287,6 +421,7 @@ def place_legend(legend, fig, x_mm, y_mm):
 
 
 def rebuild_legend(legend, fig, values):
+    from legends import inherit_bindings, paint, style, sync_legend_names
     text_styles = [(copy.copy(t.get_fontproperties()), t.get_color()) for t in legend.get_texts()]
     title_style, title_color = copy.copy(legend.get_title().get_fontproperties()), legend.get_title().get_color()
     frame_style = {key: getattr(legend.get_frame(), "get_" + key)() for key in ("facecolor", "edgecolor", "linewidth", "alpha")}
@@ -303,6 +438,9 @@ def rebuild_legend(legend, fig, values):
                        frameon=old["frame"], handlelength=old["handlelength"], handleheight=old["handleheight"],
                        handletextpad=old["handletextpad"], columnspacing=old["columnspacing"], labelspacing=old["labelspacing"])
     new._sfs_id = key
+    inherit_bindings(legend, new)
+    for source, target in zip(handles, new.legend_handles):
+        if source is not None and target is not None: paint(target, style(source))
     for text, (font, color) in zip(new.get_texts(), text_styles):
         if "font_size" in values: font.set_size(values["font_size"])
         text.set_fontproperties(font); text.set_color(color)
@@ -312,10 +450,14 @@ def rebuild_legend(legend, fig, values):
     place_legend(new, fig, old["x_mm"], old["y_mm"])
     for k in ("visible", "alpha", "zorder"):
         if k in old: getattr(new, "set_" + k)(old[k])
+    if "labels" in values: sync_legend_names(fig, new)
     return new
 
 
 def apply_properties(artist, fig, values):
+    from legends import ensure_bindings, set_hatch_color, sync_edit
+    ensure_bindings(fig)
+    if "label" in values: sync_edit(fig, artist, {"label": values["label"]})
     if isinstance(artist, Legend): return rebuild_legend(artist, fig, values)
     if isinstance(artist, Figure):
         w, h = fig.get_size_inches() * 25.4
@@ -385,8 +527,15 @@ def apply_properties(artist, fig, values):
         excluded.update({"vmin", "vmax"})
     for key, value in values.items():
         if key in excluded: continue
+        if key == "label" and isinstance(artist,Patch):
+            from matplotlib.container import BarContainer
+            if any(any(artist is p for p in container.patches) for ax in fig.axes for container in ax.containers if isinstance(container,BarContainer)):
+                continue
+        if key == "hatch_color":
+            set_hatch_color(artist, value); continue
         setter = getattr(artist, "set_" + key, None)
         if setter: setter(value)
+    if isinstance(artist, (Text, Line2D, Patch, PathCollection)): sync_edit(fig, artist, values)
     return artist
 
 
@@ -408,6 +557,11 @@ def move_artist(artist, fig, dx_px, dy_px):
         if isinstance(artist, PathCollection):
             artist.set_offset_transform(artist.get_offset_transform() + ScaledTranslation(dx, dy, fig.transFigure))
         else: artist.set_transform(artist.get_transform() + ScaledTranslation(dx, dy, fig.transFigure))
+    elif isinstance(artist, Patch):
+        # get_transform() also contains the patch's width/height/rotation.
+        # Feeding that complete transform into set_transform reapplies geometry
+        # on every tiny motion (e.g. a 56-unit bar becomes 56 times taller).
+        artist.set_transform(artist.get_data_transform() + ScaledTranslation(dx, dy, fig.transFigure))
     else:
         artist.set_transform(artist.get_transform() + ScaledTranslation(dx, dy, fig.transFigure))
     return artist
@@ -420,7 +574,7 @@ class Document:
         self.active = 0
         self.selected = []
         self.path = None
-        self.metadata = {"app_version": VERSION, "export_dpi": 600, "source": ""}
+        self.metadata = {"app_version": VERSION, "build": BUILD, "export_dpi": 600, "source": ""}
         self.past, self.future = [], []
         self.dirty = False
         for fig in self.figures: self.prepare(fig)
@@ -431,6 +585,8 @@ class Document:
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         FigureCanvasAgg(fig).draw()
         catalog(fig)
+        from legends import ensure_bindings
+        ensure_bindings(fig)
 
     @property
     def figure(self): return self.figures[self.active] if self.figures else None
@@ -460,9 +616,11 @@ class Document:
 
     def change(self, action):
         before = self.capture()
+        dirty_before = self.dirty
         try: result = action()
         except Exception:
             self.restore(before)
+            self.dirty = dirty_before
             raise
         self.remember(before)
         return result
@@ -487,6 +645,8 @@ class Document:
     def save(self, path):
         path = Path(path)
         self.normalize()
+        self.metadata["app_version"] = VERSION
+        self.metadata["build"] = BUILD
         # Zip compression keeps repeated coordinates and image arrays compact.
         temp = path.with_suffix(path.suffix + ".tmp")
         with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as package:

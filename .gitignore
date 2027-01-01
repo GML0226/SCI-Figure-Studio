@@ -1,0 +1,20 @@
+.build/
+.buildenv/
+build/
+dist/
+portable/
+checks/
+__pycache__/
+*.py[cod]
+*.exe
+*.zip
+*.log
+
+# Local development notes, release copies and research data
+/AGENTS.md
+/HANDOFF.md
+/releases/
+/examples/comparison/
+/GitHub_README更新/
+/SCI-Figure-Studio_README更新/
+/SCI-Figure-Studio_README预览.html

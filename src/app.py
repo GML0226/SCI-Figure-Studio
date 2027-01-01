@@ -17,13 +17,17 @@ import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
+from matplotlib.axis import Axis
 from matplotlib.legend import Legend
 from matplotlib.text import Text
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle, Ellipse
 from matplotlib.image import AxesImage
+from matplotlib.transforms import Bbox
 
-from core import Document, identity, catalog, properties, apply_properties, move_artist, artist_bounds, VERSION
+from core import (Document, identity, catalog, properties, apply_properties, move_artist, artist_bounds,
+                  visible_bounds, selection_roots, marquee_keys, move_selection, batch_specs, apply_batch,
+                  MIXED, MIXED_LABEL, VERSION)
 from importers import blank_document, demo_document, load_python, load_image, table_preview, create_chart
 
 
@@ -137,10 +141,11 @@ class App:
         self.root, self.check = root, check
         self.doc = document or blank_document()
         self.canvas, self.figure_widget, self.drag = None, None, None
+        self.canvas_connections = []
         self.zoom, self.pending, self.tree_lock = "fit", None, False
         self.fields = []
         self.nodes = []
-        root.title("科研图像编辑器 · Scientific Figure Studio")
+        root.title("SCI Figure Studio")
         icon = Path(getattr(sys, "_MEIPASS", BASE / "assets")) / "app.ico"
         if icon.exists(): root.iconbitmap(str(icon))
         screen_w, screen_h = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -158,6 +163,9 @@ class App:
         self.figmenu.pack(side="left", padx=12); self.figmenu.bind("<<ComboboxSelected>>", self.switch_figure)
         for label, command in [("适应", self.fit), ("−", lambda: self.scale(.8)), ("+", lambda: self.scale(1.25))]:
             ttk.Button(toolbar, text=label, width=5, command=command).pack(side="left", padx=2)
+        self.box_mode = tk.BooleanVar(value=False)
+        ttk.Checkbutton(toolbar, text="框选 B", variable=self.box_mode,
+                        command=self.selection_mode).pack(side="left", padx=8)
 
         panes = ttk.Panedwindow(root, orient="horizontal"); panes.grid(row=1, column=0, sticky="nsew")
         left = ttk.Frame(panes, width=245); middle = ttk.Frame(panes); right = ttk.Frame(panes, width=330)
@@ -185,7 +193,7 @@ class App:
 
         ttk.Label(right, text="元素属性", padding=8, font=("Microsoft YaHei", 11, "bold")).pack(anchor="w")
         self.selection_label = tk.StringVar(value="在图中点击，或从左侧选择元素")
-        ttk.Label(right, textvariable=self.selection_label, padding=8, wraplength=310).pack(anchor="w")
+        ttk.Label(right, textvariable=self.selection_label, padding=8, justify="left", wraplength=0).pack(anchor="w")
         inspectorbox = ttk.Frame(right); inspectorbox.pack(fill="both", expand=True)
         self.inspector = tk.Canvas(inspectorbox, highlightthickness=0, width=325)
         self.inspector.pack(side="left", fill="both", expand=True)
@@ -238,6 +246,8 @@ class App:
         for key, dx, dy in [("Left", -1, 0), ("Right", 1, 0), ("Up", 0, 1), ("Down", 0, -1)]:
             self.root.bind("<" + key + ">", lambda e, x=dx, y=dy: self.nudge(e, x, y))
         self.root.bind("<Escape>", lambda e: self.cancel_drag())
+        self.root.bind("<b>", lambda e: self.mode_key(e, True))
+        self.root.bind("<v>", lambda e: self.mode_key(e, False))
         self.root.bind_all("<MouseWheel>", self.inspector_wheel, add="+")
 
     def inspector_wheel(self, event):
@@ -247,6 +257,17 @@ class App:
 
     @staticmethod
     def typing(event): return isinstance(event.widget, (tk.Entry, ttk.Entry, tk.Text, ttk.Combobox))
+
+    def mode_key(self, event, enabled):
+        if self.typing(event): return
+        self.box_mode.set(enabled); self.selection_mode(); return "break"
+
+    def selection_mode(self):
+        if self.figure_widget:
+            self.figure_widget.configure(cursor="crosshair" if self.box_mode.get() else "arrow")
+            self.figure_widget.focus_set()
+        self.status.set("框选模式：拖动框住完整可见元素；Ctrl / Shift 追加；选中元素可直接拖动。V 返回移动模式。"
+                        if self.box_mode.get() else "移动模式：拖动选中元素；空白处拖动框选；Alt 拖动临时框选。")
 
     def undo_key(self, event):
         if isinstance(event.widget, tk.Text):
@@ -262,7 +283,7 @@ class App:
         self.refresh_tree()
         self.build_properties()
         name = self.doc.path.name if self.doc.path else "未保存项目"
-        self.root.title(f"{'* ' if self.doc.dirty else ''}{name} · 科研图像编辑器 {VERSION}")
+        self.root.title(f"{'* ' if self.doc.dirty else ''}{name} · SCI Figure Studio {VERSION}")
 
     def queue_draw(self, event=None):
         if self.check: return
@@ -272,6 +293,13 @@ class App:
     def draw(self):
         self.pending = None
         if not self.doc.figure: return
+        if self.canvas:
+            for cid in self.canvas_connections: self.canvas.mpl_disconnect(cid)
+            self.canvas_connections = []
+            idle = getattr(self.canvas, "_idle_draw_id", None)
+            if idle:
+                self.canvas._tkcanvas.after_cancel(idle)
+                self.canvas._idle_draw_id = None
         if self.figure_widget: self.figure_widget.destroy()
         self.doc.normalize()
         fig = self.doc.figure
@@ -281,13 +309,14 @@ class App:
         fig.set_dpi(max(30, min(500, dpi)))
         self.canvas = StableCanvas(fig, self.host)
         self.figure_widget = self.canvas.get_tk_widget(); self.figure_widget.pack()
+        self.figure_widget.configure(cursor="crosshair" if self.box_mode.get() else "arrow")
         self.canvas.draw()
         fw, fh = fig.bbox.width, fig.bbox.height
         self.viewport.coords(self.hostwindow, max(20, (self.viewport.winfo_width() - fw) / 2), max(20, (self.viewport.winfo_height() - fh) / 2))
         self.viewport.configure(scrollregion=(0, 0, max(fw + 40, self.viewport.winfo_width()), max(fh + 40, self.viewport.winfo_height())))
         for event, callback in [("button_press_event", self.press), ("motion_notify_event", self.motion),
                                 ("button_release_event", self.release), ("draw_event", lambda e: self.overlay()),
-                                ("scroll_event", self.wheel)]: self.canvas.mpl_connect(event, callback)
+                                ("scroll_event", self.wheel)]: self.canvas_connections.append(self.canvas.mpl_connect(event, callback))
         self.overlay()
 
     def refresh_tree(self):
@@ -337,24 +366,31 @@ class App:
         artists = [self.doc.lookup(key) for key in self.doc.selected]
         artists = [a for a in artists if a is not None]
         if not artists: self.selection_label.set("在图中点击，或从左侧选择元素"); return
-        self.selection_label.set(f"选中 {len(artists)} 个元素：" + type(artists[0]).__name__)
-        specs = properties(artists[0], self.doc.figure)
-        if len(artists) > 1:
-            available = [set(p[0] for p in properties(a, self.doc.figure)) for a in artists[1:]]
-            specs = [p for p in specs if all(p[0] in keys for keys in available)]
+        multi = len(artists) > 1
+        self.selection_label.set(f"选中{len(artists)}个元素" +
+                                 ("\n批量样式只作用于适用元素\n“多种值”输入后统一应用" if multi else "：" + type(artists[0]).__name__))
+        if not multi:
+            from legends import connected_entries
+            if isinstance(artists[0],Legend):
+                self.selection_label.set(self.selection_label.get()+"\n展开左侧“图例示意”编辑样式\n已关联的数据与示意双向同步")
+            else:
+                _, linked = connected_entries(self.doc.figure,artists[0])
+                if linked: self.selection_label.set(self.selection_label.get()+f"\n已联动 {len(linked)} 个数据元素\n位置与数值独立")
+        specs = batch_specs(artists, self.doc.figure) if multi else properties(artists[0], self.doc.figure)
         for row, (key, label, kind, value) in enumerate(specs):
+            mixed = value is MIXED
             frame = ttk.Frame(self.property_host, padding=(7, 4)); frame.pack(fill="x")
             ttk.Label(frame, text=label).pack(anchor="w")
             if kind in ("text", "lines"):
                 control = tk.Text(frame, height=3 if kind == "lines" else 2, wrap="word", undo=True, font=("Microsoft YaHei", 10))
-                control.insert("1.0", str(value)); control.pack(fill="x")
+                control.insert("1.0", MIXED_LABEL if mixed else str(value)); control.pack(fill="x")
                 getter = lambda widget=control: widget.get("1.0", "end-1c")
             elif kind == "bool":
-                var = tk.BooleanVar(value=value)
-                ttk.Checkbutton(frame, variable=var).pack(anchor="w")
-                getter = var.get
+                var = tk.IntVar(value=-1 if mixed else int(value))
+                ttk.Checkbutton(frame, variable=var, onvalue=1, offvalue=0).pack(anchor="w")
+                getter = lambda v=var: MIXED if v.get() == -1 else bool(v.get())
             else:
-                display = f"{value:.6g}" if kind == "float" and value is not None else str(value)
+                display = MIXED_LABEL if mixed else f"{value:.6g}" if kind == "float" and value is not None else str(value)
                 var = tk.StringVar(value=display)
                 if kind.startswith("choice:"):
                     control = ttk.Combobox(frame, textvariable=var, values=kind.split(":", 1)[1].split(","))
@@ -363,7 +399,7 @@ class App:
                 if kind == "color":
                     ttk.Button(frame, text="选色", width=5, command=lambda v=var: self.pick_color(v)).pack(side="left", padx=4)
                 getter = var.get
-            self.fields.append((key, kind, getter, copy.deepcopy(value)))
+            self.fields.append((key, kind, getter, MIXED if mixed else copy.deepcopy(value)))
         self.inspector.yview_moveto(0)
 
     def pick_color(self, var):
@@ -376,17 +412,20 @@ class App:
             values = {}
             for key, kind, getter, original in self.fields:
                 value = getter()
+                if value is MIXED or (original is MIXED and value == MIXED_LABEL): continue
                 if kind == "float": value = float(value)
                 elif kind == "int": value = int(value)
-                if kind == "float": changed = original is None or not math.isclose(value, float(original), rel_tol=1e-5, abs_tol=1e-6)
+                if original is MIXED: changed = True
+                elif kind == "float": changed = original is None or not math.isclose(value, float(original), rel_tol=1e-5, abs_tol=1e-6)
                 else: changed = value != original
                 if changed: values[key] = value
             if not values: self.status.set("属性没有变化。"); return
             keys = list(self.doc.selected)
             def action():
-                for key in keys:
-                    artist = self.doc.lookup(key)
-                    if artist: apply_properties(artist, self.doc.figure, values)
+                artists = [self.doc.lookup(key) for key in keys]
+                artists = [a for a in artists if a is not None]
+                if len(artists) > 1: apply_batch(artists, self.doc.figure, values)
+                elif artists: apply_properties(artists[0], self.doc.figure, values)
             self.doc.change(action); self.refresh_all()
             self.status.set("属性已应用；Ctrl+Z 可撤销，Ctrl+Y 可重做。")
         except Exception as error: self.error("无法应用属性", error)
@@ -395,30 +434,48 @@ class App:
         if not self.canvas: return
         widget = self.canvas._tkcanvas
         widget.delete("selection_overlay")
-        renderer = self.doc.figure.canvas.get_renderer()
         height = self.doc.figure.bbox.height
+        boxes = []
         for key in self.doc.selected:
             artist = self.doc.lookup(key)
             if artist is None or not artist.get_visible(): continue
             try:
-                box = artist_bounds(artist, self.doc.figure)
-                if not np.isfinite(box.extents).all(): continue
-                widget.create_rectangle(box.x0 - 3, height - box.y1 - 3, box.x1 + 3, height - box.y0 + 3,
-                                        outline="#2674D9", width=1, dash=(4, 2), tags="selection_overlay")
+                box = visible_bounds(artist, self.doc.figure)
+                if box is None: continue
+                boxes.append(box)
+                x0, y0, x1, y1 = box.x0-3, height-box.y1-3, box.x1+3, height-box.y0+3
+                for color, width in [("white", 5), ("#2563EB", 2)]:
+                    widget.create_rectangle(x0, y0, x1, y1, outline=color, width=width, tags="selection_overlay")
+                for x, y in [(x0,y0),(x1,y0),(x0,y1),(x1,y1)]:
+                    widget.create_rectangle(x-3, y-3, x+3, y+3, fill="white", outline="#2563EB",
+                                            width=1.5, tags="selection_overlay")
             except Exception: pass
+        if len(boxes) > 1:
+            box = Bbox.union(boxes)
+            x0, y0, x1, y1 = box.x0-9, height-box.y1-9, box.x1+9, height-box.y0+9
+            widget.create_rectangle(x0,y0,x1,y1,outline="white",width=5,tags="selection_overlay")
+            widget.create_rectangle(x0,y0,x1,y1,outline="#2563EB",width=2,dash=(7,3),tags="selection_overlay")
+            y = max(12,y0-12); x = max(5,x1-100)
+            widget.create_rectangle(x,y-10,x+100,y+10,fill="#2563EB",outline="white",tags="selection_overlay")
+            widget.create_text(x+50,y,text=f"{len(self.doc.selected)} 个元素",fill="white",tags="selection_overlay")
+        if self.drag and self.drag.get("kind") == "marquee" and self.drag["changed"]:
+            sx, sy = self.drag["start"]; ex, ey = self.drag["last"]
+            widget.create_rectangle(sx,height-sy,ex,height-ey,outline="#2563EB",width=2,
+                                    fill="#3B82F6",stipple="gray25",dash=(6,3),tags="selection_overlay")
         widget.tag_raise("selection_overlay")
 
     def hit(self, event):
         candidates = []
         for node in self.nodes:
             artist = node.artist
-            if artist is None or not artist.get_visible() or isinstance(artist, Figure): continue
+            if artist is None or not artist.get_visible() or isinstance(artist, (Figure, Axis)): continue
             if node.title.startswith(("刻度线", "对侧刻度", "网格线", "边框", "画布背景", "绘图区背景")): continue
             try:
                 if isinstance(artist, Text) and not artist.get_text(): continue
+                box = visible_bounds(artist, self.doc.figure)
+                if box is None or not box.padded(3).contains(event.x, event.y): continue
                 contains, _ = artist.contains(event)
                 if contains:
-                    box = artist_bounds(artist, self.doc.figure)
                     area = max(1, box.width * box.height)
                     priority = 100 if isinstance(artist, Text) else 80 if isinstance(artist, Legend) else 65 if isinstance(artist, Line2D) else 60 if isinstance(artist, Patch) else 55 if isinstance(artist, AxesImage) else 1 if isinstance(artist, Axes) else 70
                     candidates.append((priority, -area, node.key))
@@ -426,24 +483,46 @@ class App:
         return max(candidates)[2] if candidates else None
 
     def press(self, event):
-        if event.button != 1: return
+        if event.button != 1 or event.x is None or event.y is None: return
         key = self.hit(event)
-        if not key:
-            self.choose([]); return
-        ctrl = event.key and ("control" in event.key or "ctrl" in event.key)
+        artist = self.doc.lookup(key) if key else None
+        modifiers = event.key or ""
+        ctrl = "control" in modifiers or "ctrl" in modifiers
+        shift = "shift" in modifiers
+        parents = {n.key: n.parent for n in self.nodes}
+        ancestor = key
+        while ancestor and ancestor not in self.doc.selected: ancestor = parents.get(ancestor)
+        marquee = ((self.box_mode.get() and (not ancestor or ctrl or shift)) or "alt" in modifiers or not key or
+                   (isinstance(artist, Axes) and not ancestor and not shift))
+        if marquee:
+            self.drag = {"kind":"marquee", "start":(event.x,event.y), "last":(event.x,event.y),
+                         "changed":False, "selection_before":list(self.doc.selected),
+                         "additive":ctrl or shift,
+                         "hit":key if not isinstance(artist, Axes) else None}
+            self.figure_widget.focus_set(); return
         if ctrl:
             self.choose([k for k in self.doc.selected if k != key] if key in self.doc.selected else self.doc.selected + [key]); return
-        if key not in self.doc.selected: self.choose([key])
-        self.drag = {"before": self.doc.capture(), "last": (event.x, event.y), "changed": False,
-                     "resize": bool(event.key and "shift" in event.key)}
+        if not ancestor: self.choose([key])
+        self.drag = {"kind":"move", "before": self.doc.capture(), "last": (event.x, event.y),
+                     "start":(event.x,event.y), "started":False, "changed": False,
+                     "dirty_before":self.doc.dirty, "resize": shift}
         self.figure_widget.focus_set()
 
     def motion(self, event):
         if not self.drag or event.x is None or event.y is None: return
+        if self.drag.get("kind") == "marquee":
+            self.drag["last"] = (event.x,event.y)
+            sx,sy = self.drag["start"]
+            self.drag["changed"] = math.hypot(event.x-sx,event.y-sy) >= 4
+            self.overlay(); return
+        if not self.drag.get("started", True):
+            sx,sy = self.drag["start"]
+            if math.hypot(event.x-sx,event.y-sy) < 4: return
+            self.drag["started"] = True
         dx, dy = event.x - self.drag["last"][0], event.y - self.drag["last"][1]
         if abs(dx) + abs(dy) < 1: return
         fig = self.doc.figure
-        for key in list(self.doc.selected):
+        for key in selection_roots(fig, self.doc.selected):
             artist = self.doc.lookup(key)
             if artist is None: continue
             if self.drag["resize"] and isinstance(artist, Axes):
@@ -462,23 +541,42 @@ class App:
 
     def release(self, event):
         if not self.drag: return
+        if self.drag.get("kind") == "marquee":
+            drag = self.drag; self.drag = None
+            if drag["changed"]:
+                sx,sy = drag["start"]; ex,ey = drag["last"]
+                keys = marquee_keys(self.doc.figure,(min(sx,ex),min(sy,ey),max(sx,ex),max(sy,ey)))
+            else: keys = [drag["hit"]] if drag["hit"] else []
+            if drag["additive"]: keys = list(dict.fromkeys(drag["selection_before"] + keys))
+            self.choose(selection_roots(self.doc.figure,keys))
+            self.status.set(f"已框选 {len(self.doc.selected)} 个元素；拖动选中元素可同步移动，右侧可批量调整样式。")
+            return
+        if not self.drag["changed"]:
+            self.drag = None; self.overlay(); return
         if self.drag["changed"]: self.doc.remember(self.drag["before"])
         self.drag = None; self.refresh_all()
         self.status.set("位置 / 比例已调整；方向键微调 0.2 mm，Shift+方向键微调 1 mm。")
 
     def cancel_drag(self):
         if self.drag:
-            self.doc.restore(self.drag["before"]); self.drag = None; self.refresh_all()
+            drag = self.drag; self.drag = None
+            if drag.get("kind") == "marquee": self.choose(drag["selection_before"])
+            else:
+                if drag["changed"]:
+                    self.doc.restore(drag["before"])
+                    self.doc.dirty = drag.get("dirty_before",self.doc.dirty)
+                    self.refresh_all()
+                else: self.overlay()
 
     def nudge(self, event, dx, dy):
         if self.typing(event) or not self.doc.selected: return
         distance = 1.0 if event.state & 1 else .2
         fig = self.doc.figure; px = distance / 25.4 * fig.dpi
-        self.doc.change(lambda: [move_artist(self.doc.lookup(key), fig, dx * px, dy * px) for key in self.doc.selected if self.doc.lookup(key)])
+        self.doc.change(lambda: move_selection(fig,self.doc.selected,dx*px,dy*px))
         self.refresh_all(); return "break"
 
     def align(self, mode):
-        artists = [self.doc.lookup(key) for key in self.doc.selected]
+        artists = [self.doc.lookup(key) for key in selection_roots(self.doc.figure,self.doc.selected)]
         artists = [a for a in artists if a is not None and not isinstance(a, Figure)]
         if len(artists) < 2: self.status.set("请先多选至少两个元素。"); return
         fig = self.doc.figure; renderer = fig.canvas.get_renderer()
@@ -524,13 +622,9 @@ class App:
         self.doc.change(action); self.refresh_all()
 
     def add_legend(self):
-        ax = self.active_axes()
-        def action():
-            handles, labels = ax.get_legend_handles_labels()
-            if not handles: raise ValueError("绘图区中没有带系列名称的数据。可在系列属性中设置名称，再添加图例。")
-            legend = ax.legend(handles, labels, title="Legend", fontsize=7, title_fontsize=8)
-            self.doc.selected = [identity(legend)]
-        try: self.doc.change(action); self.refresh_all()
+        try:
+            from legend_dialog import LegendDialog
+            LegendDialog(self)
         except Exception as error: self.error("无法添加图例", error)
 
     def add_arrow(self):
@@ -639,6 +733,11 @@ class App:
         messagebox.showinfo("使用帮助", "导入 .py 绘图源代码、Excel/CSV/TSV 数据或 .sfig 项目。\n"
             "Python 导入会运行脚本；内置 Matplotlib、NumPy 和 openpyxl，未包含其他第三方包。\n\n"
             "点击图中元素或从左侧元素树选择。Ctrl 多选；拖动移动；Shift 拖动绘图区改比例、拖动文字改字号。\n"
+            "B / 工具栏框选：拖动框住完整可见元素；Ctrl / Shift 框选追加；V 返回移动模式。\n"
+            "空白处拖动或 Alt 拖动也可框选。选中后可同步拖动，在右侧统一字体、颜色等适用样式。\n"
+            "“多种值”表示各元素不同，输入新值后统一；未修改的属性会保留。\n"
+            "添加图例：在命名窗口核对系列，选择当前绘图区或整图共享，预览后生成。\n"
+            "生成的图例示意与对应数据颜色、纹理和线型等样式双向同步；位置、数值与文字字体独立。\n"
             "方向键微调 0.2 mm，Shift+方向键微调 1 mm。\n"
             "Ctrl+Z 撤销，Ctrl+Y / Ctrl+Shift+Z 重做，Delete 移除，Esc 取消拖动。\n"
             "Ctrl+O 导入，Ctrl+S 保存项目，Ctrl+E 导出。\n\n"

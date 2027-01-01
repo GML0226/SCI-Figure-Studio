@@ -50,7 +50,7 @@ def build():
     bg.add_patch(Circle((11.7, -.9), 1.7, facecolor="none", edgecolor="#304266", lw=.9))
     bg.plot([.0, 12], [.055, .055], color="#54D9CF", lw=2)
     mark(fig.add_axes([.045, .29, .125, .47]))
-    fig.text(.215, .80, "RESEARCH TOOLS  /  v1.0", color="#A6B7D8", fontsize=10)
+    fig.text(.215, .80, "RESEARCH TOOLS  /  v1.1", color="#A6B7D8", fontsize=10)
     fig.text(.21, .56, "SCI", color=TEAL, fontsize=40, fontweight="bold")
     fig.text(.323, .56, "Figure Studio", color="#F7F9FF", fontsize=40)
     fig.text(.215, .39, "Precision editing for scientific figures.", color="#C6D2E9", fontsize=14)
@@ -76,7 +76,7 @@ def build():
     save(fig, "workflow")
 
     badges = [
-        ("version", 91, "v1.0", "#4963DD"),
+        ("version", 91, "v1.1", "#4963DD"),
         ("windows", 189, "Windows 10/11 · x64", "#425576"),
         ("portable", 176, "Portable · ~42 MiB", "#087F78"),
     ]

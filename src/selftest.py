@@ -129,6 +129,10 @@ def run(report_path):
         assert app.doc.lookup(key).get_position().width > old[2]
         app.undo(); assert np.allclose(app.doc.lookup(key).get_position().bounds, old)
         results.append("native GUI, Apply, undo button/Ctrl+Z binding, redo and drag resize")
+        from interaction_checks import run_interaction_checks
+        results.extend(run_interaction_checks(app, report_path.parent))
+        from legend_checks import run_legend_checks
+        results.extend(run_legend_checks(app, report_path.parent))
         root.destroy(); root = None
 
         report = {"passed": True, "checks": results, "check_count": len(results)}

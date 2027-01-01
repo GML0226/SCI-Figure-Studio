@@ -171,5 +171,5 @@ def demo_document():
     bx.scatter(xx, [2, 2.2, 3.8, 4.9, 5.7], color=COLORS[3], s=16, label="Series B")
     bx.set_xlabel("Step"); bx.set_ylabel("Response"); bx.set_title("Trend and observations", fontsize=9)
     bx.annotate("Editable note", (3, 3.5), xytext=(1.5, 5.6), fontsize=8, arrowprops={"arrowstyle": "->"})
-    fig.text(.08, .92, "Scientific Figure Studio", fontsize=11, fontweight="bold")
+    fig.text(.08, .92, "SCI Figure Studio", fontsize=11, fontweight="bold")
     return Document([fig], ["功能示例"])

@@ -15,6 +15,6 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, a.binaries, a.datas, [],
-          name='ScientificFigureStudio', debug=False, bootloader_ignore_signals=False,
+          name='SCI_Figure_Studio', debug=False, bootloader_ignore_signals=False,
           strip=False, upx=False, console=False,
           icon=str(root / 'assets' / 'app.ico'))
