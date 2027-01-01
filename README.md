@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="#v11-更新"><img src="docs/branding/badge-version.svg" alt="v1.1" height="28"></a>
+  <a href="https://github.com/GML0226/SCI-Figure-Studio/releases/tag/v1.1"><img src="docs/branding/badge-version.svg" alt="v1.1" height="28"></a>
   &nbsp;
   <img src="docs/branding/badge-windows.svg" alt="Windows 10/11 x64" height="28">
   &nbsp;
@@ -16,8 +16,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GML0226/SCI-Figure-Studio/releases/download/v1.0/ScientificFigureStudio_v1.0_Windows_x64.zip"><img src="docs/branding/button-download.svg" alt="下载 Windows 便携版 v1.0" height="42"></a><br>
-  <sub>Windows 便携版 v1.0 · <a href="https://github.com/GML0226/SCI-Figure-Studio/archive/refs/heads/main.zip">下载 v1.1 源码</a></sub>
+  <a href="https://github.com/GML0226/SCI-Figure-Studio/releases/download/v1.1/SCI_Figure_Studio_v1.1_Windows_x64.zip"><img src="docs/branding/button-download.svg" alt="下载 Windows 便携版 v1.1" height="42"></a><br>
+  <sub>Windows 便携版 v1.1 · <a href="https://github.com/GML0226/SCI-Figure-Studio/archive/refs/tags/v1.1.zip">下载 v1.1 源码</a></sub>
 </p>
 
 <p align="center">
@@ -73,24 +73,13 @@ Windows 便携版内置运行环境，**解压即可使用，无需安装 Python
 
 ## 快速开始
 
-**运行 v1.1 源码**
-
-下载并解压 [main 分支源码](https://github.com/GML0226/SCI-Figure-Studio/archive/refs/heads/main.zip)，在项目根目录使用 Windows Python 3.12 运行以下命令，即可体验图例联动、框选和批量编辑。
-
-```powershell
-python -m pip install -r requirements.txt
-python src/app.py
-```
-
-**使用已发布的 v1.0 便携版**
-
-1. **下载并解压**：[Windows 便携版 · v1.0](https://github.com/GML0226/SCI-Figure-Studio/releases/download/v1.0/ScientificFigureStudio_v1.0_Windows_x64.zip)。
-2. **启动程序**：双击 `ScientificFigureStudio.exe`。
+1. **下载并解压**：[Windows 便携版 · v1.1](https://github.com/GML0226/SCI-Figure-Studio/releases/download/v1.1/SCI_Figure_Studio_v1.1_Windows_x64.zip)。
+2. **启动程序**：双击 `SCI_Figure_Studio.exe`。
 3. **导入内容**：打开 `.py` 绘图脚本、Excel/CSV/TSV 表格或 `.sfig` 项目。
 4. **调整图像**：点击图中元素，或从左侧元素树选择；修改右侧属性后点击 **应用属性**。
 5. **保存与导出**：保存 `.sfig` 以便继续编辑，或导出所需图像格式。
 
-初次使用可以导入便携包中的 `example.sfig`，或通过 **文件 → 打开功能示例** 体验编辑功能。
+初次使用可以打开便携包中的 `example.sfig` 体验编辑功能，或打开 `legend_unlabelled.sfig` 试用图例补全与样式联动。
 
 > v1.1 使用 `SCI_Figure_Studio.exe`，并兼容 v1.0 保存的 `.sfig` 项目。
 

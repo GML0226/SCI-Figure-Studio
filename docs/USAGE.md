@@ -4,9 +4,9 @@
 
 ## 开始使用
 
-在 Windows 上使用 Python 3.12 运行 v1.1 源码，步骤见[从源码运行或重新构建](#从源码运行或重新构建开发者)。自行构建后可双击 `portable/SCI_Figure_Studio.exe` 启动。首次启动会展开内置运行时，之后进入编辑窗口。
+下载 [v1.1 Windows 便携版](https://github.com/GML0226/SCI-Figure-Studio/releases/download/v1.1/SCI_Figure_Studio_v1.1_Windows_x64.zip)，解压后双击 `SCI_Figure_Studio.exe`。首次启动会展开内置运行时，之后进入编辑窗口。
 
-使用 [未命名系列示例](../examples/legend_unlabelled.py) 可体验图例补全。已发布的 [v1.0 便携版](https://github.com/GML0226/SCI-Figure-Studio/releases/tag/v1.0) 不含 v1.1 的新增功能。
+打开便携包中的 `legend_unlabelled.sfig` 或导入 [未命名系列示例](../examples/legend_unlabelled.py) 可体验图例补全。
 
 1. 点击 **导入**，选择 `.py` 绘图源文件、`.xlsx / .csv / .tsv` 表格，或 `.sfig` 科研图项目。
 2. 在图中点击元素，或从左侧元素树选择。搜索框可按文字内容或元素类型筛选；取消“仅显示可见元素”可以找到隐藏的元素。
